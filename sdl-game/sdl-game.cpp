@@ -2,8 +2,14 @@
 #include <SDL3/SDL_main.h>
 #include <SDL3_image/SDL_image.h>
 
+#include <array>
 #include <filesystem>
 #include <iostream>
+#include <string>
+#include <vector>
+
+#include "gameobject.h"
+
 using namespace std;
 
 struct SDLState {
@@ -28,9 +34,46 @@ std::string getAssetPath(const std::string& relativePath) {
     return relativePath;  // Return original path as fallback
 }
 
+const size_t LAYER_IDX_LEVEL = 0;
+const size_t LAYER_IDX_CHARACTERS = 1;
+
+struct GameState {
+    std::array<std::vector<GameObject>, 2> layers;
+    int playerIndex;
+
+    GameState() { playerIndex = 0; }
+};
+
+struct Resources {
+    const int ANIM_PLAYER_IDLE = 0;
+    std::vector<Animation> playerAnims;
+    std::vector<SDL_Texture*> textures;
+    SDL_Texture* textIdle;
+
+    SDL_Texture* loadTexture(SDL_Renderer* renderer, const std::string filepath) {
+        const std::string pathWithRespectToRoot = getAssetPath(filepath);
+        SDL_Texture* tex = IMG_LoadTexture(renderer, pathWithRespectToRoot.c_str());
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+        textures.push_back(tex);
+        return tex;
+    }
+
+    void load(SDLState& state) {
+        playerAnims.resize(5);
+        playerAnims[ANIM_PLAYER_IDLE] = Animation(8, 1.6f);
+        textIdle = loadTexture(state.renderer, "data/idle.png");
+    }
+
+    void unload() {
+        for (SDL_Texture* tex : textures) {
+            SDL_DestroyTexture(tex);
+        }
+    }
+};
+
 void cleanup(SDLState& state);
 bool initialize(SDLState& state);
-
+void drawObject(const SDLState& state, GameState& gs, GameObject& obj, float deltaTime);
 int main(int argc, char* argv[]) {
     SDLState state;
 
@@ -38,22 +81,24 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
+    Resources res;
     // Load game assets
-    SDL_Texture* idelTex = IMG_LoadTexture(state.renderer, getAssetPath("data/idle.png").c_str());
-    if (!idelTex) {
-        std::cerr << "Failed to load texture: " << SDL_GetError() << std::endl;
-        std::cerr << "Current directory: " << std::filesystem::current_path() << std::endl;
-    }
-
-    SDL_SetTextureScaleMode(idelTex, SDL_SCALEMODE_NEAREST);
+    res.load(state);
 
     // setup game data
+    GameState gs;
 
+    // player
+    GameObject player;
+    player.texture = res.textIdle;
+    player.type = ObjectType::player;
+    player.animations = res.playerAnims;
+    player.currentAnimation = res.ANIM_PLAYER_IDLE;
+    gs.layers[LAYER_IDX_LEVEL].push_back(player);
+
+    //  Keyboard state
     const bool* keys = SDL_GetKeyboardState(nullptr);
 
-    float playerX = 150;
-    const float floor = state.logH;
-    bool flipHorizontally = false;
     uint64_t prevTime = SDL_GetTicks();
 
     bool running = true;
@@ -79,38 +124,32 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // Handle Movement
-        float movement = 0;
-        if (keys[SDL_SCANCODE_A]) {
-            movement += -75.0f;
-            flipHorizontally = true;
+        // pdate all object
+        for (auto& layer : gs.layers) {
+            for (GameObject& obj : layer) {
+                if (obj.currentAnimation != -1) {
+                    obj.animations[obj.currentAnimation].step(timeDelta);
+                }
+            }
         }
-        if (keys[SDL_SCANCODE_D]) {
-            movement += 75.0f;
-            flipHorizontally = false;
-        }
-
-        playerX += movement * timeDelta;
-
-        std::cout << "Player X: " << playerX << std::endl;
 
         // perform drawing commands
         SDL_SetRenderDrawColor(state.renderer, 20, 10, 30, 255);
         SDL_RenderClear(state.renderer);
 
-        const float spriteSize = 32;
-        SDL_FRect src{.x = 0, .y = 0, .w = spriteSize, .h = spriteSize};
-        SDL_FRect dst{.x = playerX, .y = floor - spriteSize, .w = spriteSize, .h = spriteSize};
-
-        SDL_RenderTextureRotated(state.renderer, idelTex, &src, &dst, 0, nullptr,
-                                 flipHorizontally ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+        // draw all object
+        for (auto& layer : gs.layers) {
+            for (GameObject& obj : layer) {
+                drawObject(state, gs, obj, timeDelta);
+            }
+        }
 
         // swap buffers and present
         SDL_RenderPresent(state.renderer);
         prevTime = nowTime;
     }
 
-    SDL_DestroyTexture(idelTex);
+    res.unload();
     cleanup(state);
     return 0;
 }
@@ -155,4 +194,19 @@ bool initialize(SDLState& state) {
     SDL_SetRenderLogicalPresentation(state.renderer, state.logW, state.logH, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     std::cout << "Hello SDL3 World\n";
     return initSuccess;
+}
+
+void drawObject(const SDLState& state, GameState& gs, GameObject& obj, float deltaTime) {
+    const float spriteSize = 32;
+
+    if (obj.texture == nullptr) {
+        return;
+    }
+    float srcX = obj.currentAnimation != -1 ? obj.animations[obj.currentAnimation].currentFrame() * spriteSize : 0.0f;
+    SDL_FRect src{.x = srcX, .y = 0, .w = spriteSize, .h = spriteSize};
+    SDL_FRect dst{.x = obj.position.x, .y = obj.position.y, .w = spriteSize, .h = spriteSize};
+
+    SDL_FlipMode flipMode = obj.direction == -1 ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE;
+
+    SDL_RenderTextureRotated(state.renderer, obj.texture, &src, &dst, 0, nullptr, flipMode);
 }
